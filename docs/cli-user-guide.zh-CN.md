@@ -8,7 +8,7 @@
 
 | 命令 | 职责 | 常用用法 |
 |---|---|---|
-| `xconnect-one login` | 登录 `accounts.svc.plus` 账号（支持邮箱密码 + MFA TOTP、OAuth `--web`），可选直接绑定网关 | `xconnect-one login` |
+| `xconnect-one login` | 登录 `accounts.svc.plus` 第一方账号（邮箱密码 + MFA TOTP；`--web` 默认打开官方控制台登录页，第三方 OAuth 需显式 `--provider`），可选直接绑定网关 | `xconnect-one login` |
 | `xconnect-one join [--gateway <url>] [--regenerate-device-id]` | 注册设备（将唯一 `xconnect-<os>-<host>-<8hex>` ID 持久化至 `/etc/xconnect-one/device-id`）并拉取签名配置 | `xconnect-one join --gateway https://ph-xconnect-gateway-01.svc.plus` |
 | `xconnect-one up [-D\|--daemon] [--log-file <path>] [--runtime=embedded\|external]` | 启动 Overlay 隧道与守护循环（默认前台运行，`-D` / `--daemon` 为后台守护模式，默认日志 `<state-dir>/runtime/xconnect-one.log`） | `sudo xconnect-one up -D` |
 | `xconnect-one down [--logout]` | 停止隧道 / 后台守护进程并清理网卡与路由；可选 `--logout` 清除登录会话 | `sudo xconnect-one down` |
@@ -82,9 +82,18 @@ xconnect-one up
 
 > **macOS 说明**：在无桌面 Keychain 解锁的终端或自动化环境中，可加 `XCONNECT_CREDENTIAL_BACKEND=file` 使用受保护文件存储凭据（`/Users/<user>/.xconnect-one/protected/`），`up` 与 `down` 需要 `root` 权限创建 `utun` 虚拟网卡。
 
-### 3.3 浏览器 OAuth 登录
+### 3.3 浏览器登录
+默认打开第一方账号控制台（`https://console.svc.plus/login`），使用官方邮箱/密码 + MFA（或控制台 SSO）。该页面只建立控制台会话，CLI 会话请使用上一节的 `xconnect-one login`（邮箱/密码 + TOTP）。第三方 OAuth（如 GitHub）仅在显式指定 `--provider` 时使用，不再默认走 Google。
+
 ```bash
-xconnect-one login --web --provider google
+# 第一方账号登录（推荐）
+xconnect-one login --email user@example.com --password-stdin --totp 123456
+
+# 打开官方第一方控制台登录页（不会默认启动 Google OAuth）
+xconnect-one login --web
+
+# 仅在已配置的第三方提供方上使用浏览器 OAuth
+xconnect-one login --web --provider github
 xconnect-one up
 ```
 
@@ -128,7 +137,8 @@ ping -c 3 10.66.0.1
 - `--password-stdin`：从标准输入读取密码
 - `--show-password`：在终端明文回显密码输入（默认使用 `golang.org/x/term` 隐藏输入）
 - `--totp`：6 位 MFA 动态口令
-- `--web` / `--provider`：通过浏览器 OAuth 登录
+- `--web`：打开官方第一方账号控制台登录页（`https://console.svc.plus/login`）；该页不向 CLI 返回 exchange_code，CLI 会话请用邮箱/密码 + TOTP
+- `--provider`：仅在使用 `--web` 走第三方 OAuth 时显式指定（例如 `github`）；不再默认 `google`
 - `--gateway`：登录后立即入网指定网关（支持 ID、域名或 URL 如 `https://ph-xconnect-gateway-01.svc.plus`；交互模式下未指定时支持列表/默认网关选择或跳过）
 - `--status`：查看当前登录会话状态
 - `--state-dir`：状态目录（默认 `~/.xconnect-one`；若目录被 `root` 占用或无写权限，默认安全回退到 `~/.xconnect-one-user`，显式传参时校验权限并给出具体修复提示）

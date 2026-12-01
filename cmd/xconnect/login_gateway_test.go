@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -261,7 +262,7 @@ func TestLoginWithMFATicketFlow(t *testing.T) {
 			mfaVerifyCalled = true
 			var req map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			if req["mfa_ticket"] != "ticket-12345" || req["totpCode"] != "654321" {
+			if req["mfa_ticket"] != "ticket-12345" || req["code"] != "654321" || req["method"] != "totp" {
 				http.Error(w, `{"error":"invalid_mfa"}`, http.StatusUnauthorized)
 				return
 			}
@@ -287,6 +288,149 @@ func TestLoginWithMFATicketFlow(t *testing.T) {
 		t.Fatal("expected /api/auth/mfa/verify to be called")
 	}
 	if !strings.Contains(stdout.String(), "Login successful! Logged in as mfa@example.test") {
+		t.Fatalf("unexpected stdout: %s", stdout.String())
+	}
+}
+
+func TestLoginMFAWithoutTicketFallsBackToLoginTotpCode(t *testing.T) {
+	stateDir := t.TempDir()
+	var loginCalls int
+	var sawVerify bool
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/login":
+			loginCalls++
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if loginCalls == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"message":      "mfa required",
+					"mfa_required": true,
+				})
+				return
+			}
+			if req["totp_code"] != "654321" {
+				http.Error(w, `{"error":"invalid_mfa"}`, http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "jwt-fallback-token",
+				"user": map[string]any{
+					"id":    "user-mfa-2",
+					"email": "fallback@example.test",
+				},
+			})
+		case "/api/auth/mfa/verify":
+			sawVerify = true
+			http.Error(w, `{"error":"unexpected_verify"}`, http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := loginCredentials(context.Background(), server.URL, "fallback@example.test", "secret", "654321", stateDir, &stdout, &stderr, server.Client())
+	if err != nil {
+		t.Fatalf("no-ticket MFA fallback failed: %v stderr=%s", err, stderr.String())
+	}
+	if sawVerify {
+		t.Fatal("no-ticket MFA path should not POST /api/auth/mfa/verify")
+	}
+	if loginCalls != 2 {
+		t.Fatalf("expected two /api/auth/login calls, got %d", loginCalls)
+	}
+	if !strings.Contains(stdout.String(), "Login successful! Logged in as fallback@example.test") {
+		t.Fatalf("unexpected stdout: %s", stdout.String())
+	}
+}
+
+func TestLoginWebWithoutProviderOpensFirstPartyConsoleLogin(t *testing.T) {
+	var openedURL string
+	orig := openBrowserFunc
+	openBrowserFunc = func(u string) error {
+		openedURL = u
+		return nil
+	}
+	t.Cleanup(func() { openBrowserFunc = orig })
+
+	var stdout, stderr bytes.Buffer
+	err := loginWeb(context.Background(), "https://accounts.svc.plus", "", t.TempDir(), &stdout, &stderr, http.DefaultClient)
+	if err == nil {
+		t.Fatal("expected first-party --web to report that it cannot issue a CLI session")
+	}
+	if !strings.Contains(err.Error(), "first-party web login") || !strings.Contains(err.Error(), "xconnect-one login") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if openedURL != defaultConsoleLoginURL {
+		t.Fatalf("expected first-party console login %q, got %q", defaultConsoleLoginURL, openedURL)
+	}
+	if strings.Contains(openedURL, "oauth/login") || strings.Contains(openedURL, "google") {
+		t.Fatalf("default --web must not start third-party OAuth, got %q", openedURL)
+	}
+	if !strings.Contains(stderr.String(), defaultConsoleLoginURL) {
+		t.Fatalf("expected console login URL on stderr, got %q", stderr.String())
+	}
+}
+
+func TestLoginWebExplicitProviderUsesOAuthAndExchangeCode(t *testing.T) {
+	stateDir := t.TempDir()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/auth/oauth/login/"):
+			http.Error(w, "browser would follow this redirect", http.StatusTemporaryRedirect)
+		case r.URL.Path == "/api/auth/token/exchange":
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["exchange_code"] != "ex-web-1" {
+				http.Error(w, `{"error":"invalid_exchange_code"}`, http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "jwt-oauth-token",
+				"user": map[string]any{
+					"id":    "user-oauth-1",
+					"email": "oauth@example.test",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	var openedURL string
+	orig := openBrowserFunc
+	openBrowserFunc = func(u string) error {
+		openedURL = u
+		parsed, err := url.Parse(u)
+		if err != nil {
+			return err
+		}
+		redirectURI := parsed.Query().Get("redirect_uri")
+		if redirectURI == "" {
+			return fmt.Errorf("missing redirect_uri in %q", u)
+		}
+		resp, err := http.Get(redirectURI + "?exchange_code=ex-web-1")
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		return nil
+	}
+	t.Cleanup(func() { openBrowserFunc = orig })
+
+	var stdout, stderr bytes.Buffer
+	err := loginWeb(context.Background(), server.URL, "github", stateDir, &stdout, &stderr, server.Client())
+	if err != nil {
+		t.Fatalf("explicit --provider github login failed: %v stderr=%s", err, stderr.String())
+	}
+	if !strings.Contains(openedURL, "/api/auth/oauth/login/github") {
+		t.Fatalf("expected github OAuth start URL, got %q", openedURL)
+	}
+	if !strings.Contains(stdout.String(), "Login successful! Logged in as oauth@example.test") {
 		t.Fatalf("unexpected stdout: %s", stdout.String())
 	}
 }

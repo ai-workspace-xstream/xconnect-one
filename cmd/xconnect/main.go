@@ -29,6 +29,9 @@ import (
 const (
 	defaultAccountsServer = "https://accounts.svc.plus"
 	defaultKnownGateway   = "https://ph-xconnect-gateway-01.svc.plus"
+	// defaultConsoleLoginURL is the official first-party accounts SSO page
+	// (email/password + MFA). It is not a third-party OAuth provider.
+	defaultConsoleLoginURL = "https://console.svc.plus/login"
 	// defaultConsoleBindingURL is where a logged-in user binds/authorizes a
 	// gateway network (e.g. net-ph-xconnect) to their account.
 	defaultConsoleBindingURL = "https://console.svc.plus/panel/xconnect-zero"
