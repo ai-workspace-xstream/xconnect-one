@@ -98,3 +98,21 @@ func validRecord(t *testing.T) Record {
 		}}},
 	}
 }
+
+func TestRecordAcceptsOneYearDeviceCredentialLifetime(t *testing.T) {
+	record := validRecord(t)
+	record.IssuedAt = time.Date(2026, 12, 1, 5, 34, 5, 0, time.UTC)
+	record.ExpiresAt = time.Date(2027, 12, 1, 5, 34, 5, 0, time.UTC)
+	if err := record.Validate(); err != nil {
+		t.Fatalf("one-year credential rejected: %v", err)
+	}
+}
+
+func TestRecordRejectsDeviceCredentialLifetimeBeyondMaximum(t *testing.T) {
+	record := validRecord(t)
+	record.IssuedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	record.ExpiresAt = record.IssuedAt.Add(MaximumLifetime + time.Second)
+	if fault.Code(record.Validate()) != fault.CodeCredentialInvalid {
+		t.Fatal("lifetime longer than MaximumLifetime accepted")
+	}
+}

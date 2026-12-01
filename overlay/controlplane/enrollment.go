@@ -100,7 +100,7 @@ func validDeviceCredentialScope(values []string) bool {
 }
 
 func canonicalCredentialWindow(issuedAt, expiresAt, now time.Time) bool {
-	return issuedAt.Location() == time.UTC && issuedAt.Nanosecond() == 0 && expiresAt.Location() == time.UTC && expiresAt.Nanosecond() == 0 && !issuedAt.After(now.Add(30*time.Second)) && expiresAt.After(now) && expiresAt.After(issuedAt) && expiresAt.Sub(issuedAt) <= 31*24*time.Hour
+	return issuedAt.Location() == time.UTC && issuedAt.Nanosecond() == 0 && expiresAt.Location() == time.UTC && expiresAt.Nanosecond() == 0 && !issuedAt.After(now.Add(30*time.Second)) && expiresAt.After(now) && expiresAt.After(issuedAt) && expiresAt.Sub(issuedAt) <= credential.MaximumLifetime
 }
 
 func (c *Client) GetEnrollmentSignedConfig(ctx context.Context, enrollmentToken string, request SignedConfigRequest) (signedconfig.Config, error) {
