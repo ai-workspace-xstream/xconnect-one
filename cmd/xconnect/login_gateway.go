@@ -131,8 +131,8 @@ func runLoginFor(ctx context.Context, args []string, stdout, stderr io.Writer, h
 	passwordStdin := flags.Bool("password-stdin", false, "read password from standard input")
 	showPassword := flags.Bool("show-password", false, "echo password input visibly in terminal (insecure)")
 	totp := flags.String("totp", "", "TOTP 6-digit code for MFA (optional)")
-	web := flags.Bool("web", false, "authenticate via browser OAuth / SSO")
-	provider := flags.String("provider", "google", "OAuth provider for web login (e.g. google, github)")
+	web := flags.Bool("web", false, "authenticate via the official first-party accounts console; pass --provider only for a third-party OAuth provider")
+	provider := flags.String("provider", "", "optional third-party OAuth provider for --web (e.g. github); default --web uses first-party accounts login")
 	status := flags.Bool("status", false, "display current login session status")
 	asJSON := flags.Bool("json", false, "output login status or response as JSON")
 	gatewayTarget := flags.String("gateway", "", "optional gateway ID, endpoint host, or URL (e.g. "+defaultKnownGateway+")")
@@ -279,7 +279,31 @@ func normalizeServerURL(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
+// firstPartyConsoleLoginURL is the official first-party accounts SSO page.
+// This is not an OAuth provider name; the accounts API only uses
+// /api/auth/oauth/login/:provider for optional third-party providers.
+func firstPartyConsoleLoginURL() string {
+	return defaultConsoleLoginURL
+}
+
 func loginWeb(ctx context.Context, server, provider, stateDir string, stdout, stderr io.Writer, httpClient *http.Client) error {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return loginWebFirstParty(stderr)
+	}
+	return loginWebOAuth(ctx, server, provider, stateDir, stdout, stderr, httpClient)
+}
+
+func loginWebFirstParty(stderr io.Writer) error {
+	authURL := firstPartyConsoleLoginURL()
+	fmt.Fprintf(stderr, "Opening official first-party accounts login:\n%s\n", authURL)
+	if err := openBrowserFunc(authURL); err != nil {
+		fmt.Fprintf(stderr, "Failed to open browser: %v\nOpen the URL above manually.\n", err)
+	}
+	return fault.New(fault.CodeAuthenticationFailed, "first-party web login opens the official accounts console, which does not issue a CLI exchange_code; use 'xconnect-one login' with email, password, and TOTP to create a CLI session, or pass --provider only for a configured third-party OAuth provider", nil)
+}
+
+func loginWebOAuth(ctx context.Context, server, provider, stateDir string, stdout, stderr io.Writer, httpClient *http.Client) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fault.New(fault.CodeControlPlaneUnavailable, "listen loopback callback", err)
@@ -316,9 +340,9 @@ func loginWeb(ctx context.Context, server, provider, stateDir string, stdout, st
 	}()
 	defer srv.Shutdown(context.Background())
 
-	authURL := fmt.Sprintf("%s/api/auth/oauth/login/%s?redirect_uri=%s", strings.TrimRight(server, "/"), provider, url.QueryEscape(redirectURI))
-	fmt.Fprintf(stderr, "Opening browser for authentication:\n%s\n", authURL)
-	_ = openBrowser(authURL)
+	authURL := fmt.Sprintf("%s/api/auth/oauth/login/%s?redirect_uri=%s", strings.TrimRight(server, "/"), url.PathEscape(provider), url.QueryEscape(redirectURI))
+	fmt.Fprintf(stderr, "Opening browser for third-party OAuth provider %q:\n%s\n", provider, authURL)
+	_ = openBrowserFunc(authURL)
 
 	var exchangeCode string
 	select {
@@ -451,7 +475,8 @@ func loginCredentialsWithPrompt(ctx context.Context, server, email, password, to
 			mfaURL = fmt.Sprintf("%s/api/auth/mfa/verify", strings.TrimRight(server, "/"))
 			mfaPayload, _ = json.Marshal(map[string]string{
 				"mfa_ticket": ticket,
-				"totpCode":   totpCode,
+				"code":       totpCode,
+				"method":     "totp",
 			})
 		} else {
 			mfaURL = loginURL
