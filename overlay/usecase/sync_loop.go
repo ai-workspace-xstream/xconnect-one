@@ -271,9 +271,13 @@ func (l *SyncLoop) handleNetworkEvent(ctx context.Context, clock Clock, state *l
 				canRestart = false
 			}
 		}
-		if canRestart {
+		now := clock.Now()
+		// Coalesce host-event restarts. A burst of route/link events, or
+		// our own Apply/Teardown netlink noise, previously recycled Xray
+		// every 1-2s and aborted in-flight WireGuard handshakes.
+		if canRestart && now.Sub(state.lastLevel1At) >= defaultLevel1Cooldown {
 			if err := restarter.RestartTransport(ctx); err == nil {
-				state.lastLevel1At = clock.Now()
+				state.lastLevel1At = now
 				l.reportRecovery("level1", string(ev.Kind))
 			} else {
 				l.reportRecovery("level2", "transport restart failed after "+string(ev.Kind))
