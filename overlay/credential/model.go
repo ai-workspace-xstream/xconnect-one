@@ -18,10 +18,13 @@ import (
 )
 
 const (
-	SchemaVersion     = 1
-	TokenType         = "Device"
-	Authorization     = "Device"
-	maximumLifetime   = 31 * 24 * time.Hour
+	SchemaVersion = 1
+	TokenType     = "Device"
+	Authorization = "Device"
+	// MaximumLifetime is the longest issued-at to expires-at window accepted
+	// for a device credential. The accounts control plane issues one-year
+	// credentials; 366 days covers a leap-year span.
+	MaximumLifetime   = 366 * 24 * time.Hour
 	rotationLeadTime  = 7 * 24 * time.Hour
 	ScopeSessionMint  = "overlay:session:mint"
 	ScopeRotate       = "overlay:credential:rotate"
@@ -114,7 +117,7 @@ func (r Record) Validate() error {
 	if err != nil || secret.CredentialID != r.CredentialID || !credentialIDPattern.MatchString(r.CredentialID) {
 		return invalid("validate device credential identity")
 	}
-	if !canonicalTime(r.IssuedAt) || !canonicalTime(r.ExpiresAt) || !r.ExpiresAt.After(r.IssuedAt) || r.ExpiresAt.Sub(r.IssuedAt) > maximumLifetime || !validScope(r.Scope) {
+	if !canonicalTime(r.IssuedAt) || !canonicalTime(r.ExpiresAt) || !r.ExpiresAt.After(r.IssuedAt) || r.ExpiresAt.Sub(r.IssuedAt) > MaximumLifetime || !validScope(r.Scope) {
 		return invalid("validate device credential lifetime")
 	}
 	if err := r.SigningKeys.Validate(); err != nil {
