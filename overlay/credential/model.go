@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	SchemaVersion     = 1
-	TokenType         = "Device"
-	Authorization     = "Device"
+	SchemaVersion = 1
+	TokenType     = "Device"
+	Authorization = "Device"
 	// MaximumLifetime is the longest issued-at to expires-at window accepted
 	// for a device credential. The accounts control plane issues one-year
 	// credentials; 366 days covers a leap-year span.
