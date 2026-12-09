@@ -68,3 +68,22 @@ func TestSnapshotNetworkInterfacesRunsCleanly(t *testing.T) {
 		t.Fatalf("snapshot not deterministic: %q != %q", snap1, snap2)
 	}
 }
+
+func TestDetectSleepWakeJumpIgnoresDelayedMonitorTick(t *testing.T) {
+	now := time.Now()
+	// Add keeps the monotonic reading, so both wall and mono lag equally.
+	// This is what happens when the monitor goroutine is blocked, not a sleep.
+	delayed := now.Add(-30 * time.Second)
+	if detectSleepWakeJump(delayed, now, 2*time.Second, 5*time.Second) {
+		t.Fatal("a 30s delayed tick with matching wall and monotonic clocks must not look like a wake")
+	}
+}
+
+func TestHasMonotonicClock(t *testing.T) {
+	if !hasMonotonicClock(time.Now()) {
+		t.Fatal("time.Now should carry a monotonic reading")
+	}
+	if hasMonotonicClock(time.Unix(1_700_000_000, 0)) {
+		t.Fatal("time.Unix should not carry a monotonic reading")
+	}
+}

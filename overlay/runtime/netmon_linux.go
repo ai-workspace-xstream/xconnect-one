@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"syscall"
 	"unsafe"
@@ -71,8 +72,11 @@ func (m *NetworkMonitor) ignoredInterfaceIndex() int {
 	}
 	iface, err := net.InterfaceByName(m.ignoreInterface)
 	if err != nil {
-		return 0
+		// Keep the last known index so DELLINK/DELROUTE after the
+		// managed TUN is removed are still recognized as our own.
+		return m.cachedIgnoredIndex
 	}
+	m.cachedIgnoredIndex = iface.Index
 	return iface.Index
 }
 
@@ -96,8 +100,37 @@ func netlinkMessageRelevant(msg syscall.NetlinkMessage, ignoredIndex int) bool {
 		}
 		return true
 	case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
+		if ignoredIndex > 0 && routeMessageBelongsToInterface(msg, ignoredIndex) {
+			return false
+		}
 		return true
 	default:
 		return false
 	}
+}
+
+func routeMessageBelongsToInterface(msg syscall.NetlinkMessage, ignoredIndex int) bool {
+	if ignoredIndex <= 0 {
+		return false
+	}
+	attrs, err := syscall.ParseNetlinkRouteAttr(&msg)
+	if err != nil {
+		return false
+	}
+	for _, attr := range attrs {
+		switch attr.Attr.Type {
+		case unix.RTA_OIF, unix.RTA_IIF:
+			if idx, ok := netlinkAttrUint32(attr.Value); ok && int(idx) == ignoredIndex {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func netlinkAttrUint32(value []byte) (uint32, bool) {
+	if len(value) < 4 {
+		return 0, false
+	}
+	return binary.NativeEndian.Uint32(value[:4]), true
 }

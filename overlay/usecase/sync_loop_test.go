@@ -372,3 +372,47 @@ func TestSyncLoopHealthTickDetectsDeadXrayAndEscalatesFromLevel1ToLevel2(t *test
 		t.Fatalf("expected level1 attempt then level2 sync: restarts=%d syncs=%d", rt.restartCalls.Load(), syncCalls.Load())
 	}
 }
+
+func TestSyncLoopCoalescesBurstNetworkEventsToOneTransportRestart(t *testing.T) {
+	clock := newFakeLoopClock(time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC))
+	rt := &fakeSupervisableRuntime{
+		Fake: &overlayruntime.Fake{StatusResult: overlayruntime.Status{Applied: true, Interface: "xconone0"}},
+		health: overlayruntime.DataPlaneStatus{
+			Applied:       true,
+			Interface:     "xconone0",
+			XrayAlive:     true,
+			LoopbackOwned: true,
+		},
+	}
+	events := make(chan overlayruntime.NetworkEvent, 4)
+	var syncCalls atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	loop := &usecase.SyncLoop{
+		Interval: 60 * time.Second,
+		Clock:    clock,
+		Runtime:  rt,
+		Events:   events,
+		Sync: func(context.Context) (usecase.SyncResult, error) {
+			if syncCalls.Add(1) >= 3 {
+				cancel()
+			}
+			return usecase.SyncResult{DeviceID: "dev", NetworkID: "net", Generation: 4}, nil
+		},
+	}
+
+	events <- overlayruntime.NetworkEvent{Kind: overlayruntime.NetworkEventChanged, At: clock.now}
+	events <- overlayruntime.NetworkEvent{Kind: overlayruntime.NetworkEventChanged, At: clock.now}
+	events <- overlayruntime.NetworkEvent{Kind: overlayruntime.NetworkEventWake, At: clock.now}
+
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rt.restartCalls.Load() != 1 {
+		t.Fatalf("expected a single transport restart within the level1 cooldown, got %d", rt.restartCalls.Load())
+	}
+	if syncCalls.Load() != 3 {
+		t.Fatalf("expected all three host events to still trigger sync, got %d", syncCalls.Load())
+	}
+}

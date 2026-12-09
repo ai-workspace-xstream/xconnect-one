@@ -32,12 +32,13 @@ type NetworkEvent struct {
 // NetworkMonitor watches host interface, IP address, routing, and sleep/wake
 // transitions without CGO and emits coalesced NetworkEvent notifications.
 type NetworkMonitor struct {
-	ignoreInterface string
-	debounce        time.Duration
-	wakeTick        time.Duration
-	wakeJump        time.Duration
-	startOS         func(ctx context.Context, emit func())
-	resolveIgnored  func(name string) []string
+	ignoreInterface    string
+	cachedIgnoredIndex int
+	debounce           time.Duration
+	wakeTick           time.Duration
+	wakeJump           time.Duration
+	startOS            func(ctx context.Context, emit func())
+	resolveIgnored     func(name string) []string
 }
 
 // NewNetworkMonitor constructs a cross-platform monitor ignoring link/address
@@ -107,9 +108,13 @@ func (m *NetworkMonitor) Start(ctx context.Context) <-chan NetworkEvent {
 
 		sendEvent := func(kind NetworkEventKind) {
 			ev := NetworkEvent{Kind: kind, At: time.Now().UTC()}
+			// Never block the monitor goroutine: a full buffer or a slow
+			// consumer would stall the wake ticker and get mis-detected as
+			// a system_wake once the sender unblocks.
 			select {
 			case out <- ev:
 			case <-ctx.Done():
+			default:
 			}
 		}
 
@@ -148,12 +153,30 @@ func (m *NetworkMonitor) Start(ctx context.Context) <-chan NetworkEvent {
 }
 
 func detectSleepWakeJump(prev, now time.Time, tickInterval, threshold time.Duration) bool {
-	wallElapsed := time.Duration(now.UnixNano() - prev.UnixNano())
-	monoElapsed := now.Sub(prev)
-	if wallElapsed-monoElapsed >= threshold {
-		return true
+	if threshold <= 0 || now.Before(prev) {
+		return false
 	}
+	wallElapsed := time.Duration(now.UnixNano() - prev.UnixNano())
+	if wallElapsed < 0 {
+		return false
+	}
+	monoElapsed := now.Sub(prev)
+	// When both timestamps have monotonic readings, Sub uses the monotonic
+	// clock. A real suspend/resume advances wall time farther than mono.
+	// A delayed monitor goroutine advances both equally and must not be
+	// treated as a wake (that previously restarted Xray mid-handshake).
+	if hasMonotonicClock(prev) && hasMonotonicClock(now) {
+		delta := wallElapsed - monoElapsed
+		return delta >= threshold || delta <= -threshold
+	}
+	// Synthetic times in tests have no monotonic reading, so fall back to a
+	// large wall-clock gap relative to the expected tick interval.
 	return wallElapsed >= tickInterval+threshold
+}
+
+func hasMonotonicClock(t time.Time) bool {
+	// time.Time.String includes " m=±x.xxx" iff a monotonic reading is present.
+	return strings.Contains(t.String(), " m=")
 }
 
 func (m *NetworkMonitor) ignoredNames() map[string]struct{} {
